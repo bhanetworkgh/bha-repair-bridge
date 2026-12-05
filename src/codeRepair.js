@@ -487,3 +487,46 @@ export async function repairCode({ request, repairId, startedAt }) {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+/* ------------------------------------------------------------ token check */
+
+let lastCheck = null;
+
+/**
+ * GET /health?code=1 (5 Dec 2026): proves GENIE_REPO_PUSH_TOKEN can do the three things a code repair needs,
+ * without waiting for a real bug. Reads the repo, reads its CI runs, and writes by creating a branch
+ * `token-check/<ms>` on master's commit and deleting it again (outside self-heal/**, so no CI run starts).
+ * At most once every ten minutes; between, the last answer is returned.
+ */
+export async function checkToken(repo = 'genie', { now = Date.now() } = {}) {
+  if (lastCheck && now - lastCheck.at < 600_000) return { ...lastCheck.result, cached: true };
+  const cfg = REPOS[repo];
+  const token = env(cfg.tokenVar);
+  const result = { token_set: Boolean(token), repo: cfg.slug, repo_read: false, actions_read: false, branch_write: false, errors: [] };
+  if (!token) {
+    result.errors.push(`${cfg.tokenVar} is not set`);
+  } else {
+    const ref = await github(token, `/repos/${cfg.slug}/git/ref/heads/${cfg.branch}`);
+    result.repo_read = ref.ok;
+    if (!ref.ok) result.errors.push(`reading ${cfg.branch}: GitHub answered ${ref.status} ${ref.text}`);
+    const runs = await github(token, `/repos/${cfg.slug}/actions/runs?per_page=1`);
+    result.actions_read = runs.ok;
+    if (!runs.ok) result.errors.push(`reading CI runs: GitHub answered ${runs.status} ${runs.text}`);
+    const sha = ref.json?.object?.sha;
+    if (sha) {
+      const name = `token-check/${now}`;
+      const made = await github(token, `/repos/${cfg.slug}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${name}`, sha } });
+      result.branch_write = made.ok;
+      if (!made.ok) result.errors.push(`creating a branch: GitHub answered ${made.status} ${made.text}`);
+      else {
+        const gone = await github(token, `/repos/${cfg.slug}/git/refs/heads/${name}`, { method: 'DELETE' });
+        if (!gone.ok) result.errors.push(`deleting ${name}: GitHub answered ${gone.status}; delete it by hand`);
+      }
+    }
+  }
+  result.ready = result.repo_read && result.actions_read && result.branch_write;
+  result.checked_at = new Date(now).toISOString();
+  lastCheck = { at: now, result };
+  log(null, 'code.token_check', result);
+  return result;
+}

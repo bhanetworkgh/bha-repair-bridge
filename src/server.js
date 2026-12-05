@@ -62,6 +62,12 @@ export function createApp() {
       fallback_configured: backupConfigured(),
     };
 
+    // 5 Dec 2026: ?code=1 proves the Genie push token can read, read CI and write, without a real bug.
+    if (req.query.code === '1') {
+      const code = await codeRepair.checkToken('genie');
+      return res.json({ ...base, ok: code.ready, code_repair: code });
+    }
+
     const deep = req.query.deep === '1' || req.query.deep === 'true';
     if (!deep) return res.json(base);
 
