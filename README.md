@@ -25,6 +25,19 @@ request ends in a reported outcome. Silence is the one forbidden result.
 
 ---
 
+## From 5 December: Genie's own code bugs (POST /fix-code)
+
+Genie is code in GitHub, not an n8n workflow, so until now a bug in it went to nobody. Genie now sends an incident it classifies as a bug in its own code to `POST /fix-code` (key: `x-dashboard-key`, the dashboard inbound key). `src/codeRepair.js`:
+
+1. A fault repaired in the last 7 days and not put back is not tried again: the fix did not hold, and it is reported `needs_human`.
+2. The repo is cloned shallow and installed without build scripts. Claude Code writes a failing test, then the fix, and runs only those tests. It never commits or pushes and never sees the GitHub token.
+3. Only files under `src/` and `test/` may change; package, lock, tsconfig and env files never.
+4. The commit (as Destiny) goes to `self-heal/<repair id>`. Genie's own CI builds and runs every test there. Only a green run is pushed to `master`; if master moved it is rebased and proved once more.
+5. The bridge waits for Genie's `/health` to report the new commit (Render deploys it on its own). If it never goes live, the commit is reverted on master.
+6. Two reports, always: the dashboard's Repairs tab, and Genie's `/api/genie/repair-result`, which posts in #bha-self-healing and closes the incident as self-healed when it was repaired.
+
+`GENIE_REPO_PUSH_TOKEN` (a GitHub token with Contents read and write and Actions read on bhanetworkgh/genie) is required; without it every request is reported `skipped`, naming the variable. Optional: `GENIE_URL`, `CODE_REPAIR_TIMEOUT_MS`, `CODE_REPAIR_CI_TIMEOUT_MS`, `CODE_REPAIR_DEPLOY_TIMEOUT_MS`. A code repair takes the same global queue as workflow repairs, so the two never run at once.
+
 ## After 26 October: an Anthropic backup when OpenRouter runs dry
 
 On 26 Oct OpenRouter's balance ran out and every repair the healer sent here

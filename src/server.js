@@ -7,6 +7,7 @@
  *   GET  /health?deep=1     the proof that Claude Code reaches OpenRouter on this key
  *   GET  /health?deep=1&provider=backup   the same proof against the Anthropic backup (27 Oct 2026)
  *   POST /fix-workflow      one repair request from n8n's "BHA — Self Healer"
+ *   POST /fix-code          a bug in Genie's own code, sent by Genie (5 Dec 2026, src/codeRepair.js)
  *
  * `/health` answers before any secret exists — that is how somebody finds out
  * which ones are still missing, so it must never depend on one.
@@ -26,6 +27,7 @@ import { errText, log, logError } from './log.js';
 import { accept, activeRepairs, busy, queued, recover, RequestError, running } from './repair.js';
 import * as prepared from './prepared.js';
 import * as mcp from './mcp.js';
+import * as codeRepair from './codeRepair.js';
 
 export function createApp() {
   const app = express();
@@ -124,6 +126,28 @@ export function createApp() {
     }
   });
 
+  /**
+   * A bug in Genie's own code (5 Dec 2026). Genie sends it with the dashboard's inbound key, which Genie holds as
+   * ENGINE_DASHBOARD_KEY and this service already holds for its reports. Answers 202; the result comes back by
+   * the two reports (the dashboard's Repairs tab, and Genie's /api/genie/repair-result).
+   */
+  app.post('/fix-code', (req, res) => {
+    const key = env('DASHBOARD_INBOUND_KEY');
+    if (!key) return res.status(503).json({ ok: false, error: 'DASHBOARD_INBOUND_KEY is not set on this service. Nothing was accepted.' });
+    if (req.get('x-dashboard-key') !== key) {
+      logError(null, 'fix-code.unauthorised', { has_header: Boolean(req.get('x-dashboard-key')) });
+      return res.status(401).json({ ok: false, error: 'The x-dashboard-key header is missing or wrong.' });
+    }
+    try {
+      const accepted = codeRepair.accept(req.body ?? {});
+      return res.status(202).json(accepted);
+    } catch (e) {
+      if (e instanceof codeRepair.CodeRequestError) return res.status(e.status).json({ ok: false, error: e.message });
+      logError(null, 'fix-code.error', errText(e));
+      return res.status(500).json({ ok: false, error: `The request could not be accepted: ${errText(e)}` });
+    }
+  });
+
   /** What is running and what is waiting, in order. Useful when a repair seems stuck. */
   app.get('/repairs/active', (_req, res) => res.json({ busy: busy(), ...activeRepairs() }));
 
@@ -155,7 +179,7 @@ export function createApp() {
     }
   });
 
-  app.use((req, res) => res.status(404).json({ ok: false, error: `No route ${req.method} ${req.path}. This service has /health and /fix-workflow.` }));
+  app.use((req, res) => res.status(404).json({ ok: false, error: `No route ${req.method} ${req.path}. This service has /health, /fix-workflow and /fix-code.` }));
 
   // eslint-disable-next-line no-unused-vars -- express identifies an error handler by its arity
   app.use((err, _req, res, _next) => {
@@ -190,6 +214,7 @@ if (startedDirectly) {
      */
     void recover().catch((e) => logError(null, 'recover.error', errText(e)));
     void prepared.resumeApplied().catch((e) => logError(null, 'prepared.resume.error', errText(e)));
+    void codeRepair.recoverCode().catch((e) => logError(null, 'code.recover.error', errText(e)));
   });
 
   /**
