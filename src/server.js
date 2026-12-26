@@ -8,6 +8,7 @@
  *   GET  /health?deep=1&provider=backup   the same proof against the Anthropic backup (27 Oct 2026)
  *   POST /fix-workflow      one repair request from n8n's "BHA — Self Healer"
  *   POST /fix-code          a bug in Genie's own code, sent by Genie (5 Dec 2026, src/codeRepair.js)
+ *   POST /propose-code      the same, stopped at a branch for a person to merge (26 Dec 2026)
  *
  * `/health` answers before any secret exists — that is how somebody finds out
  * which ones are still missing, so it must never depend on one.
@@ -137,7 +138,7 @@ export function createApp() {
    * ENGINE_DASHBOARD_KEY and this service already holds for its reports. Answers 202; the result comes back by
    * the two reports (the dashboard's Repairs tab, and Genie's /api/genie/repair-result).
    */
-  app.post('/fix-code', (req, res) => {
+  app.post(['/fix-code', '/propose-code'], (req, res) => {
     const key = env('DASHBOARD_INBOUND_KEY');
     if (!key) return res.status(503).json({ ok: false, error: 'DASHBOARD_INBOUND_KEY is not set on this service. Nothing was accepted.' });
     if (req.get('x-dashboard-key') !== key) {
@@ -145,7 +146,7 @@ export function createApp() {
       return res.status(401).json({ ok: false, error: 'The x-dashboard-key header is missing or wrong.' });
     }
     try {
-      const accepted = codeRepair.accept(req.body ?? {});
+      const accepted = codeRepair.accept(req.body ?? {}, { propose: req.path === '/propose-code' });
       return res.status(202).json(accepted);
     } catch (e) {
       if (e instanceof codeRepair.CodeRequestError) return res.status(e.status).json({ ok: false, error: e.message });
@@ -185,7 +186,7 @@ export function createApp() {
     }
   });
 
-  app.use((req, res) => res.status(404).json({ ok: false, error: `No route ${req.method} ${req.path}. This service has /health, /fix-workflow and /fix-code.` }));
+  app.use((req, res) => res.status(404).json({ ok: false, error: `No route ${req.method} ${req.path}. This service has /health, /fix-workflow, /fix-code and /propose-code.` }));
 
   // eslint-disable-next-line no-unused-vars -- express identifies an error handler by its arity
   app.use((err, _req, res, _next) => {

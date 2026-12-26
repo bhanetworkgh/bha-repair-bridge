@@ -25,6 +25,11 @@
  *      /api/genie/repair-result, which posts in #bha-self-healing and closes the
  *      incident as self-healed when it was repaired.
  *
+ * From 26 December, POST /propose-code is the same repair stopped after step 4's commit: the fix is pushed to
+ * self-heal/fp-<fingerprint> and nothing else happens. No CI is waited for, master is never touched and nothing is
+ * deployed; a person reads the branch and merges it. Genie uses it while its autonomy level (L0) does not let it
+ * start a deploy. It is a separate route so that a bridge without it answers 404 and never pushes.
+ *
  * GENIE_REPO_PUSH_TOKEN is a GitHub token with contents write and actions read on
  * bhanetworkgh/genie. Without it every request is reported as skipped, naming
  * the variable, so the gap is visible rather than silent.
@@ -364,9 +369,11 @@ export async function recoverCode() {
   }
 }
 
+const compareUrl = (cfg, branch) => `https://github.com/${cfg.slug}/compare/${cfg.branch}...${branch}`;
+
 /* -------------------------------------------------------------- the repair */
 
-export function accept(body) {
+export function accept(body, { propose = false } = {}) {
   const request = parseRequest(body);
   const repairId = repairIdFor(request);
   const workflowId = workflowIdFor(request.repo, request.fingerprint_hash);
@@ -376,12 +383,12 @@ export function accept(body) {
     log(repairId, 'code.skipped.busy', { already: held });
     return { repair_id: held.repair_id, accepted: true, skipped: true, reason: `the same fault is already ${held.state} as ${held.repair_id}` };
   }
-  const { position } = queue.enqueue({ repairId, workflowId, job: () => repairCode({ request, repairId, startedAt }) });
+  const { position } = queue.enqueue({ repairId, workflowId, job: () => repairCode({ request, repairId, startedAt, propose }) });
   log(repairId, 'code.accepted', { incident: request.incident_id, component: request.component, position });
   return { repair_id: repairId, accepted: true, skipped: false, queue_position: position };
 }
 
-export async function repairCode({ request, repairId, startedAt }) {
+export async function repairCode({ request, repairId, startedAt, propose = false }) {
   const cfg = REPOS[request.repo];
   const base = { request, repairId, startedAt };
   const token = env(cfg.tokenVar);
@@ -393,6 +400,15 @@ export async function repairCode({ request, repairId, startedAt }) {
   }
   if (!token) {
     return reportCode({ ...base, outcome: 'skipped', rootCause: `${cfg.tokenVar} is not set on the repair bridge, so it cannot push a fix to ${cfg.slug}.`, changeSummary: 'Nothing was read or changed.', humanAction: `Create a GitHub token with Contents read and write and Actions read on ${cfg.slug}, and set it as ${cfg.tokenVar} on the bha-repair-bridge service in Render.` });
+  }
+
+  // One proposal per fault: while its branch is there, a person has not dealt with it yet.
+  const proposalBranch = `self-heal/fp-${request.fingerprint_hash}`;
+  if (propose) {
+    const waiting = await github(token, `/repos/${cfg.slug}/git/ref/heads/${proposalBranch}`);
+    if (waiting.ok) {
+      return reportCode({ ...base, outcome: 'skipped', rootCause: `A fix for this fault is already proposed on ${proposalBranch} and has not been merged or deleted.`, changeSummary: 'Nothing was read or changed.', humanAction: `Merge or delete ${proposalBranch}: ${compareUrl(cfg, proposalBranch)}` });
+    }
   }
 
   const dir = await mkdtemp(path.join(tmpdir(), 'genie-repair-'));
@@ -441,8 +457,16 @@ export async function repairCode({ request, repairId, startedAt }) {
     const committed = await run('git', ['commit', '-m', message], { cwd: dir });
     if (!committed.ok) return await reportCode({ ...base, outcome: 'error', rootCause: answer.root_cause, changeSummary: `The change could not be committed: ${committed.stderr.slice(-300)}`, humanAction: 'Look at the incident by hand.', model: claude.model });
 
-    const branch = `self-heal/${repairId}`;
     let sha = (await run('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout.trim();
+    if (propose) {
+      // No --force: a branch somebody is already reading is never written over.
+      const offered = await gitAuthed(token, ['push', `https://github.com/${cfg.slug}.git`, `HEAD:refs/heads/${proposalBranch}`], { cwd: dir, timeoutMs: 120_000 });
+      if (!offered.ok) return await reportCode({ ...base, outcome: 'error', rootCause: answer.root_cause, changeSummary: `The fix could not be pushed to ${proposalBranch}: ${offered.stderr.slice(-300)}`, humanAction: `Check ${cfg.tokenVar} can write to ${cfg.slug}.`, files, model: claude.model });
+      log(repairId, 'code.proposed', { branch: proposalBranch, sha });
+      return await reportCode({ ...base, outcome: 'needs_human', rootCause: answer.root_cause, changeSummary: `Proposed, not live: ${answer.change_summary}`, humanAction: `Read and merge ${compareUrl(cfg, proposalBranch)}. Only the tests for the files touched were run, by Claude Code; run the whole suite before merging.`, versionBefore: before, sha, files, model: claude.model });
+    }
+
+    const branch = `self-heal/${repairId}`;
     let ci = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       const pushed = await gitAuthed(token, ['push', '--force', `https://github.com/${cfg.slug}.git`, `HEAD:refs/heads/${branch}`], { cwd: dir, timeoutMs: 120_000 });

@@ -38,6 +38,13 @@ Genie is code in GitHub, not an n8n workflow, so until now a bug in it went to n
 
 `GENIE_REPO_PUSH_TOKEN` (a GitHub token with Contents read and write and Actions read on bhanetworkgh/genie) is required; without it every request is reported `skipped`, naming the variable. Optional: `GENIE_URL`, `CODE_REPAIR_TIMEOUT_MS`, `CODE_REPAIR_CI_TIMEOUT_MS`, `CODE_REPAIR_DEPLOY_TIMEOUT_MS`. A code repair takes the same global queue as workflow repairs, so the two never run at once.
 
+## From 26 December: a proposed fix (POST /propose-code)
+
+Genie is at autonomy L0, so it may not start a deploy. It sends the same request here instead: Claude Code writes the
+failing test and the fix, the bridge pushes it to `self-heal/fp-<fingerprint>` and stops. No CI is waited for, `master`
+is never touched, and the report (`needs_human`) carries the compare link a person merges from. One open proposal per
+fault.
+
 ## After 26 October: an Anthropic backup when OpenRouter runs dry
 
 On 26 Oct OpenRouter's balance ran out and every repair the healer sent here
